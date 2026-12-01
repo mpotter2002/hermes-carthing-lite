@@ -562,6 +562,15 @@ class HermesStore:
         self._db_type = SessionDB
         self._redactor = redact_sensitive_text
 
+    def canonical_root_id(self) -> str | None:
+        """Logical Bot Chat ID, not its physical compression target."""
+        db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)
+        try:
+            row = db.get_session_by_title(CANONICAL_TITLE)
+            return str(row["id"]) if row else None
+        finally:
+            db.close()
+
     def canonical_id(self) -> str | None:
         db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)
         try:

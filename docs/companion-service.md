@@ -1,9 +1,12 @@
 # Persistent companion service
 
-`src/companion_service.py` keeps the Car Thing face mirroring the default Bot Chat
-without a timed preview. It reuses the read-only companion client: one pinned
-canonical runtime, allowlisted `session.events.since` / `session.status` calls,
-no session creation and no writes to Hermes.
+`src/companion_service.py` keeps the Car Thing face mirroring **activity only** for
+the default canonical Bot Chat and, after explicit opt-in, one main desktop chat.
+It polls the authority's passive `session.active_list` feed. It never resumes,
+adopts, activates, creates, submits to, or leases a session, and never reads a
+transcript or reply. The separate legacy content/preview client remains available
+unchanged, but the persistent service no longer depends on legacy runtime-ID
+`session.status`, which current canonical gateways do not serve.
 
 ## Pieces
 
@@ -18,6 +21,44 @@ no session creation and no writes to Hermes.
 - Device link: each snapshot is pushed through the existing exact-page CDP bridge.
   When USB is absent, the device reboots, or the page is not the face page, the
   service retries with backoff from 2 s up to 30 s. It never navigates the device.
+
+## Activity identity, restart recovery and main-chat opt-in
+
+Set `HERMES_COMPANION_MAIN_SESSION` in the existing private environment file to
+an explicitly approved **canonical default-profile chat ID**, then use the
+updated unit's `--main-session-id` argument. Blank disables main-chat mirroring;
+there is no latest-chat or arbitrary-desktop fallback. The repository does not
+contain the owner's real chat ID, gateway or token. Updating live configuration
+and restarting/installing the service remain separate owner-approved operations.
+
+The Bot Chat target is its exact-title logical root, not its compression tip or
+an eight-character legacy runtime ID. Each poll rediscovers that root and reads
+the fresh authority listing without requiring an `active_sessions.json` entry.
+Work in either selected chat wins over idle in the other. Main wins a tie. Other
+profiles and unselected chats cannot become the displayed target.
+
+`working` maps to the Working animation, including streamed responses;
+`starting` maps to Thinking; `idle` maps to Idle. The feed does not distinguish
+reasoning from streaming within `working`, so the client does not invent those
+subphases. Waiting-for-input, missing/invalid status and no matching row report
+Unknown rather than falsely claiming computation or idle. All snapshots have
+null reply, image and tool; only the existing fixed Status card is projected.
+Titles, previews, model names, message counts and any other returned text are
+never forwarded to the device.
+
+After a disconnect the client clears inferred work and reconnects with capped
+backoff. A missing row remains Unknown and is polled again, so an already-owned
+session restored after restart is observed without waiting for a new session or
+turn. **A truly dormant legacy chat absent from the authority cannot be made
+live by this passive client.** No targeted read is issued to force adoption;
+that would require separately approved backend recovery.
+
+Offline tests cover an empty listing, an existing main chat appearing, a gateway
+socket restart, reacquisition of that same canonical ID without any resume or
+new-turn request, and transition back to Idle. They are not physical-device
+acceptance. Confirm real Working/Idle on the Car Thing after an approved rollout
+and ordinary owner activity. Do not inject fake production activity as proof.
+Watchtower alert suppression is outside this change.
 
 ## Login session at rest
 
