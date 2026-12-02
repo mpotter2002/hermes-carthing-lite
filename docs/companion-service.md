@@ -70,6 +70,26 @@ acceptance. Confirm real Working/Idle on the Car Thing after an approved rollout
 and ordinary owner activity. Do not inject fake production activity as proof.
 Watchtower alert suppression is outside this change.
 
+## Current Hermes storage regression
+
+Activity-only root and compression lookups use `open_persistence_reader`,
+`sessions.get_by_title(...).session_id` and `lineage.tip(...)`. They do not call
+the retired `SessionDB.get_session_by_title` or `get_compression_tip` facade
+methods. The separate legacy content client is outside this activity repair.
+
+Run the complete suite with the current Hermes source available:
+
+```sh
+HERMES_COMPANION_TEST_SOURCE="$HOME/.hermes/hermes-agent" python3 -m unittest discover -s tests -v
+```
+
+Use an existing interpreter with that checkout's dependencies. The integration
+regression runs in a subprocess with a temporary home, creates only fixture
+session metadata, exercises the real current facade's removed-method behavior,
+and verifies root/tip reads leave all database file bytes unchanged. Without
+`HERMES_COMPANION_TEST_SOURCE`, that regression explicitly skips; a skipped
+integration regression is not current-backend acceptance.
+
 ## Login session at rest
 
 `companion_service.py login` runs the existing native PKCE sign-in once. Only the
