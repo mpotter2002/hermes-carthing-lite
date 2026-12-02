@@ -5,9 +5,10 @@ After=hermes-serve.service hermes-dashboard.service
 
 [Service]
 Type=simple
+Environment=HERMES_COMPANION_MAIN_SESSION=
 EnvironmentFile=%h/.config/hermes-carthing-companion.env
 WorkingDirectory=%h/projects/carthing-companion-live
-ExecStart=/usr/bin/python3 %h/projects/carthing-companion-live/src/companion_service.py run --hermes-source %h/.hermes/hermes-agent --profile-home %h/.hermes --origin ${HERMES_COMPANION_ORIGIN} --output %h/projects/carthing-companion-staging/companion.json --serial ${HERMES_COMPANION_SERIAL}
+ExecStart=/usr/bin/python3 %h/projects/carthing-companion-live/src/companion_service.py run --hermes-source %h/.hermes/hermes-agent --profile-home %h/.hermes --origin ${HERMES_COMPANION_ORIGIN} --output %h/projects/carthing-companion-staging/companion.json --serial ${HERMES_COMPANION_SERIAL} --main-session-id=${HERMES_COMPANION_MAIN_SESSION}
 Restart=always
 RestartSec=15
 RestartPreventExitStatus=78

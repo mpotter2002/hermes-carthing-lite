@@ -1,9 +1,9 @@
-"""Persistent read-only Car Thing companion for the default Bot Chat.
+"""Persistent read-only Car Thing activity companion for default-profile chats.
 
 `login` performs the existing native sign-in once and saves only the rotating
-refresh token in a private state directory. `run` restores that session, mirrors
-the canonical default Bot Chat with the existing client, and pushes snapshots to
-the Car Thing's boot face page whenever the device is attached.
+refresh token in a private state directory. `run` restores that login and polls
+passive canonical activity for Bot Chat and the explicitly selected main chat,
+then pushes content-free snapshots to the attached Car Thing's boot face page.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import companion_client as cc  # noqa: E402
+import companion_activity as ca  # noqa: E402
 from companion_preview import DeviceBridge, PREVIEW_URL, managed_code  # noqa: E402
 
 CDP_ORIGIN = 'http://localhost:19222'
@@ -217,6 +218,7 @@ def parse_args(argv=None):
     parser.add_argument('--origin', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--provider', default='')
+    parser.add_argument('--main-session-id', default='', help='Explicit default-profile main chat to mirror, activity only')
     parser.add_argument('--serial', default='')
     parser.add_argument('--state-dir', default=str(Path.home() / '.local' / 'state' / 'hermes-carthing-companion'))
     return parser.parse_args(argv)
@@ -246,7 +248,8 @@ def run(args) -> int:
         log('Companion login required; run companion_service.py login.')
         return EXIT_LOGIN_REQUIRED
     auth = cc.AuthSession(origin, tokens, on_rotate=store.save)
-    client = cc.CompanionClient(source, profile, origin, output, auth)
+    client = ca.ActivityCompanionClient(source, profile, origin, output, auth,
+                                        main_session_id=args.main_session_id)
     link = DeviceLink(output, args.serial)
     status = StatusFile(Path(args.state_dir), link)
     write = client.writer.write
