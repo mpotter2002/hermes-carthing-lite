@@ -571,6 +571,14 @@ class HermesStore:
         finally:
             db.close()
 
+    def compression_tip(self, durable_id: str) -> str | None:
+        db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)
+        try:
+            tip = db.get_compression_tip(durable_id)
+            return str(tip) if tip else None
+        finally:
+            db.close()
+
     def canonical_id(self) -> str | None:
         db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)
         try:

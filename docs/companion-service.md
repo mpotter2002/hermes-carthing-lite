@@ -2,7 +2,8 @@
 
 `src/companion_service.py` keeps the Car Thing face mirroring **activity only** for
 the default canonical Bot Chat and, after explicit opt-in, one main desktop chat.
-It polls the authority's passive `session.active_list` feed. It never resumes,
+It polls the passive `session.active_list` feed on either a canonical gateway or
+a standalone `hermes serve` backend. It never resumes,
 adopts, activates, creates, submits to, or leases a session, and never reads a
 transcript or reply. The separate legacy content/preview client remains available
 unchanged, but the persistent service no longer depends on legacy runtime-ID
@@ -25,15 +26,24 @@ unchanged, but the persistent service no longer depends on legacy runtime-ID
 ## Activity identity, restart recovery and main-chat opt-in
 
 Set `HERMES_COMPANION_MAIN_SESSION` in the existing private environment file to
-an explicitly approved **canonical default-profile chat ID**, then use the
+an explicitly approved **durable default-profile chat ID**, then use the
 updated unit's `--main-session-id` argument. Blank disables main-chat mirroring;
 there is no latest-chat or arbitrary-desktop fallback. The repository does not
 contain the owner's real chat ID, gateway or token. Updating live configuration
 and restarting/installing the service remain separate owner-approved operations.
 
 The Bot Chat target is its exact-title logical root, not its compression tip or
-an eight-character legacy runtime ID. Each poll rediscovers that root and reads
-the fresh authority listing without requiring an `active_sessions.json` entry.
+an eight-character legacy runtime ID. On an authority-backed gateway, each poll
+rediscovers that root and matches the fresh listing directly. On standalone
+`hermes serve`, readiness does not advertise `session_authority`, and listing IDs
+are runtime IDs instead. The companion maps them only through the configured
+default profile's existing `runtime/active_sessions.json` ownership records.
+The existing owner validator checks the exact durable ID, desktop surface,
+runtime ID, lease, live PID/start time and configured Hermes application. That
+owner must remain identical before and after the listing request; missing,
+changed or ambiguous ownership produces Unknown. The row's `session_key` must
+also match the selected durable root or its read-only verified compression tip.
+Titles and previews cannot select a chat.
 Work in either selected chat wins over idle in the other. Main wins a tie. Other
 profiles and unselected chats cannot become the displayed target.
 
@@ -73,11 +83,15 @@ Network failures and 5xx keep the session and retry.
 
 `~/.local/state/hermes-carthing-companion/status.json` is rewritten at most once a
 minute with device connects, delivery failures, applied snapshots, last delivery
-time, current activity and peak RSS.
+time, current activity and peak RSS. The `feed` object records only the fixed
+`stage`, `mode` and `listings_received` counter. `mode` distinguishes `authority`
+from `standalone`; `stage: polling` and an increasing listing count establish
+that listing responses passed projection. An Unknown snapshot with a different
+stage identifies the failed boundary without logging credentials or RPC bodies.
 
 ```
 systemctl --user status hermes-carthing-companion
-journalctl --user -u hermes-carthing-companion --since today
+journalctl _SYSTEMD_USER_UNIT=hermes-carthing-companion.service --since today
 ```
 
 ## Install

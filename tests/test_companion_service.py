@@ -176,6 +176,15 @@ class DeviceLinkTests(unittest.TestCase):
 
 
 class ServiceRunTests(unittest.TestCase):
+    def test_status_exposes_feed_progress_without_protocol_payloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = service.DeviceLink(log=lambda _m: None)
+            status = service.StatusFile(Path(tmp), link)
+            feed: service.ca.FeedStatus = {'stage': 'polling', 'mode': 'standalone', 'listings_received': 3}
+            status.update(cc.unknown_snapshot(), feed)
+            saved = json.loads((Path(tmp) / 'status.json').read_text())
+            self.assertEqual(saved['feed'], feed)
+
     def test_missing_login_exits_with_non_restarting_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = service.parse_args(['run', '--hermes-source', tmp, '--profile-home', tmp, '--origin', 'https://gateway.example',

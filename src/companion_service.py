@@ -197,7 +197,7 @@ class StatusFile:
         self.next_write = 0.0
         self.activity = None
 
-    def update(self, snapshot: dict) -> None:
+    def update(self, snapshot: dict, feed: ca.FeedStatus | None = None) -> None:
         self.activity = snapshot.get('activity')
         now = time.monotonic()
         if now < self.next_write:
@@ -205,6 +205,8 @@ class StatusFile:
         self.next_write = now + STATUS_INTERVAL
         value = dict(self.link.status(), started_at=self.started, updated_at=time.time(), activity=self.activity,
                      max_rss_kb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if feed is not None:
+            value['feed'] = dict(feed)
         temporary = self.path.with_name('.status.json.tmp')
         temporary.write_text(json.dumps(value, sort_keys=True))
         os.replace(temporary, self.path)
@@ -258,7 +260,7 @@ def run(args) -> int:
         write(snapshot)
         link.deliver(snapshot)
         try:
-            status.update(snapshot)
+            status.update(snapshot, client.feed_status)
         except OSError:
             pass
 
