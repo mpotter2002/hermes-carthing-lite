@@ -1,11 +1,18 @@
-"""Passive activity projection for existing authority-owned default-profile chats."""
+"""Passive activity projection for selected default-profile chats."""
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+from typing import TypedDict
 
 import companion_client as cc
+
+
+class FeedStatus(TypedDict):
+    stage: str
+    mode: str
+    listings_received: int
 
 
 class ActivityRpcClient:
@@ -51,36 +58,71 @@ class ActivityCompanionClient(cc.CompanionClient):
         canonical = self.store.canonical_root_id()
         return list(dict.fromkeys(sid for sid in (self.main_session_id, canonical) if sid))
 
+    def _legacy_owners(self, targets: list[str]) -> dict[str, cc.OwnerPin]:
+        entries = cc.read_registry(self.registry)
+        owners = {}
+        for sid in targets:
+            owner = cc.resolve_owner(entries, sid, self.source)
+            if owner is not None:
+                owners[sid] = owner
+        return owners
+
     async def _observe_activity(self, deadline: float) -> None:
         import websockets
         from websockets.typing import Subprotocol
+        self.feed_status['stage'] = 'ticket'
+        ticket = self.auth.ticket()
+        self.feed_status['stage'] = 'connect'
         async with websockets.connect(
             self._ws_url(), subprotocols=[Subprotocol(cc.WS_PROTOCOL),
-                                         Subprotocol(cc.WS_TICKET_PREFIX + self.auth.ticket())],
+                                         Subprotocol(cc.WS_TICKET_PREFIX + ticket)],
             open_timeout=cc.REQUEST_TIMEOUT, close_timeout=cc.REQUEST_TIMEOUT,
             max_size=cc.MAX_WS_MESSAGE, ping_interval=20, ping_timeout=cc.REQUEST_TIMEOUT,
         ) as websocket:
             if websocket.subprotocol != cc.WS_PROTOCOL:
                 raise cc.ProtocolError('gateway did not select the public protocol')
+            self.feed_status['stage'] = 'readiness'
             ready = json.loads(await asyncio.wait_for(websocket.recv(), cc.REQUEST_TIMEOUT))
             params = ready.get('params') if isinstance(ready, dict) else None
             payload = params.get('payload') if isinstance(params, dict) else None
             if not (isinstance(ready, dict) and ready.get('method') == 'event'
-                    and isinstance(params, dict) and params.get('type') == 'gateway.ready' and isinstance(payload, dict)
-                    and payload.get('session_authority') is True):
-                raise cc.ProtocolError('canonical activity feed unavailable')
+                    and isinstance(params, dict) and params.get('type') == 'gateway.ready' and isinstance(payload, dict)):
+                raise cc.ProtocolError('invalid activity readiness')
+            authority = payload.get('session_authority')
+            if authority is not None and not isinstance(authority, bool):
+                raise cc.ProtocolError('invalid activity authority capability')
+            self.feed_status['mode'] = 'authority' if authority is True else 'standalone'
             rpc = ActivityRpcClient(websocket)
             while time.monotonic() < deadline:
-                # Re-read logical identities on every poll. A reconnect or missing row
-                # never gates rediscovery on a local registry entry or a new turn.
+                self.feed_status['stage'] = 'selection'
                 targets = self._session_ids()
-                self._write_snapshot(project_activity(await rpc.call(), targets))
+                owners = self._legacy_owners(targets) if authority is not True else None
+                self.feed_status['stage'] = 'listing'
+                result = await rpc.call()
+                self.feed_status['listings_received'] += 1
+                self.feed_status['stage'] = 'projection'
+                runtime_ids = None
+                if owners is not None:
+                    # Registry ownership must survive the request. Never treat a
+                    # runtime ID, a preview or a title as a durable chat identity.
+                    current = self._legacy_owners(targets)
+                    runtime_ids = {}
+                    for sid, owner in owners.items():
+                        if current.get(sid) != owner:
+                            continue
+                        if owner.runtime_id in runtime_ids:
+                            raise cc.ProtocolError('ambiguous activity owner')
+                        runtime_ids[owner.runtime_id] = (sid, self.store.compression_tip(sid) or sid)
+                snapshot = project_activity(result, targets, runtime_ids)
+                self.feed_status['stage'] = 'polling'
+                self._write_snapshot(snapshot)
                 await asyncio.sleep(min(cc.POLL_SECONDS, max(0.0, deadline - time.monotonic())))
 
     async def run(self, duration: float) -> None:
         from websockets.exceptions import ConnectionClosed
         deadline = time.monotonic() + duration
         backoff = .5
+        self.feed_status: FeedStatus = {'stage': 'starting', 'mode': 'unknown', 'listings_received': 0}
         self._write_snapshot(cc.unknown_snapshot())
         while time.monotonic() < deadline:
             try:
@@ -97,7 +139,7 @@ class ActivityCompanionClient(cc.CompanionClient):
             backoff = min(backoff * 2, 8.0)
 
 
-def project_activity(result: dict, session_ids: list[str]) -> dict:
+def project_activity(result: dict, session_ids: list[str], runtime_ids: dict[str, tuple[str, str]] | None = None) -> dict:
     snapshot = cc.unknown_snapshot(session_ids[0] if session_ids else cc.SENTINEL_SESSION_ID)
     rows = result.get('sessions')
     if not isinstance(rows, list) or len(rows) > 1000:
@@ -107,6 +149,13 @@ def project_activity(result: dict, session_ids: list[str]) -> dict:
         if not isinstance(row, dict):
             raise cc.ProtocolError('invalid activity row')
         sid = row.get('id')
+        if not isinstance(sid, str):
+            raise cc.ProtocolError('invalid activity identity')
+        if runtime_ids is not None:
+            identity = runtime_ids.get(sid)
+            if identity is None or row.get('session_key') not in identity:
+                continue
+            sid = identity[0]
         if sid not in session_ids:
             continue
         if sid in selected:

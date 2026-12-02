@@ -9,10 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 import companion_activity as ca
 import companion_client as cc
 
-try:
-    from websockets.asyncio.server import serve
-except ImportError:
-    serve = None
+from websockets.asyncio.server import serve
+from websockets.typing import Subprotocol
 
 
 class ActivityProjectionTests(unittest.TestCase):
@@ -62,6 +60,24 @@ class ActivityProjectionTests(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(cc.ProtocolError):
                 ca.project_activity(result, ['main'])
 
+    def test_standalone_rows_require_verified_runtime_identity(self):
+        rows = {'sessions': [
+            {'id': 'main', 'session_key': 'main', 'status': 'working'},
+            {'id': 'other-runtime', 'session_key': 'main', 'status': 'working'},
+        ]}
+        self.assertEqual(ca.project_activity(rows, ['main'], {})['activity'], 'unknown')
+        self.assertEqual(ca.project_activity(rows, ['main'], {'verified-runtime': ('main', 'main')})['activity'], 'unknown')
+        with self.assertRaises(cc.ProtocolError):
+            ca.project_activity({'sessions': [{'id': [], 'status': 'working'}]}, ['main'], {})
+
+    def test_standalone_runtime_cannot_claim_an_unrelated_durable_key(self):
+        result = {'sessions': [{'id': 'runtime', 'session_key': 'foreign', 'status': 'working'}]}
+        snapshot = ca.project_activity(result, ['main'], {'runtime': ('main', 'tip')})
+        self.assertEqual(snapshot['activity'], 'unknown')
+        for key in ['main', 'tip']:
+            result['sessions'][0]['session_key'] = key
+            self.assertEqual(ca.project_activity(result, ['main'], {'runtime': ('main', 'tip')})['activity'], 'running')
+
     def test_bot_chat_uses_logical_root_not_physical_compression_tip(self):
         store = object.__new__(cc.HermesStore)
         store.profile_home = Path('/unused-fixture-home')
@@ -73,6 +89,9 @@ class ActivityProjectionTests(unittest.TestCase):
         db.get_compression_tip.assert_not_called()
         store._db_type.assert_called_once_with(db_path=store.profile_home / 'state.db', read_only=True)
         db.close.assert_called_once()
+        self.assertEqual(store.compression_tip('logical-root'), 'physical-tip')
+        db.get_compression_tip.assert_called_once_with('logical-root')
+        self.assertEqual(db.close.call_count, 2)
 
 
 @unittest.skipIf(serve is None, 'Use the existing managed interpreter for WebSocket tests')
@@ -83,7 +102,7 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
             await socket.wait_closed()
 
         assert serve is not None
-        async with serve(gateway, '127.0.0.1', 0, subprotocols=[cc.WS_PROTOCOL]) as server:
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
             port = next(iter(server.sockets)).getsockname()[1]
             client = object.__new__(ca.ActivityCompanionClient)
             client.origin = f'http://127.0.0.1:{port}'
@@ -91,9 +110,85 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
             client.auth = mock.Mock()
             client.auth.ticket.return_value = 'fixture-ticket'
             snapshots = []
-            client._write_snapshot = snapshots.append
+            client._write_snapshot = lambda snapshot: snapshots.append(snapshot)
             await client.run(.05)
         self.assertEqual(snapshots[-1]['activity'], 'unknown')
+
+    async def test_standalone_feed_maps_verified_runtime_owner_to_bot_chat(self):
+        calls, snapshots = [], []
+
+        async def gateway(socket):
+            await socket.send(json.dumps({'method': 'event', 'params': {
+                'type': 'gateway.ready', 'payload': {'replay_epoch': 'standalone'}}}))
+            async for raw in socket:
+                request = json.loads(raw)
+                calls.append(request)
+                state = 'working' if len(calls) == 1 else 'idle'
+                await socket.send(json.dumps({'id': request['id'], 'result': {'sessions': [
+                    {'id': 'runtime-bot', 'session_key': 'compressed-tip', 'status': state,
+                     'preview': 'PRIVATE BODY'},
+                    {'id': 'foreign-runtime', 'status': 'working'},
+                ]}}))
+
+        assert serve is not None
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+            client = object.__new__(ca.ActivityCompanionClient)
+            client.origin = f'http://127.0.0.1:{port}'
+            client.source = Path('/fixture-source')
+            client.registry = Path('/fixture-registry')
+            client.main_session_id = 'main'
+            client.auth = mock.Mock()
+            client.auth.ticket.return_value = 'fixture-ticket'
+            client.store = mock.Mock()
+            client.store.canonical_root_id.return_value = 'bot-chat'
+            client.store.compression_tip.return_value = 'compressed-tip'
+            client._write_snapshot = lambda snapshot: snapshots.append(snapshot)
+            pin = cc.OwnerPin('bot-chat', 'runtime-bot', 'lease', 123, 1.0)
+            with mock.patch.object(cc, 'POLL_SECONDS', .005), \
+                 mock.patch.object(cc, 'read_registry', return_value=[]), \
+                 mock.patch.object(cc, 'resolve_owner', side_effect=lambda entries, sid, source: pin if sid == 'bot-chat' else None):
+                await client.run(.05)
+        self.assertTrue(calls, 'standalone readiness must reach the passive listing')
+        self.assertEqual(client.feed_status['mode'], 'standalone')
+        self.assertEqual(client.feed_status['stage'], 'polling')
+        self.assertGreaterEqual(client.feed_status['listings_received'], 1)
+        self.assertIn('running', [s['activity'] for s in snapshots])
+        self.assertEqual((snapshots[-1]['session_id'], snapshots[-1]['activity']), ('bot-chat', 'idle'))
+        self.assertTrue(all(c['method'] == 'session.active_list' for c in calls))
+        self.assertNotIn('PRIVATE', str(snapshots))
+
+    async def test_standalone_lease_change_during_listing_drops_activity(self):
+        calls, snapshots = [], []
+
+        async def gateway(socket):
+            await socket.send(json.dumps({'method': 'event', 'params': {
+                'type': 'gateway.ready', 'payload': {}}}))
+            request = json.loads(await socket.recv())
+            calls.append(request)
+            await socket.send(json.dumps({'id': request['id'], 'result': {
+                'sessions': [{'id': 'runtime', 'session_key': 'main', 'status': 'working'}]}}))
+            await socket.wait_closed()
+
+        assert serve is not None
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+            client = object.__new__(ca.ActivityCompanionClient)
+            client.origin = f'http://127.0.0.1:{port}'
+            client.main_session_id = 'main'
+            client.auth = mock.Mock()
+            client.auth.ticket.return_value = 'fixture-ticket'
+            client.store = mock.Mock()
+            client.store.canonical_root_id.return_value = 'bot-chat'
+            client.store.compression_tip.return_value = 'compressed-tip'
+            client._write_snapshot = lambda snapshot: snapshots.append(snapshot)
+            before = cc.OwnerPin('main', 'runtime', 'old-lease', 123, 1.0)
+            after = cc.OwnerPin('main', 'runtime', 'new-lease', 123, 1.0)
+            with mock.patch.object(client, '_legacy_owners', side_effect=[{'main': before}, {'main': after}]):
+                await client.run(.05)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(client.feed_status['listings_received'], 1)
+        self.assertTrue(all(s['activity'] == 'unknown' for s in snapshots))
 
     async def test_reacquires_existing_main_after_restart_and_then_returns_idle(self):
         connections, polls = 0, 0
@@ -118,7 +213,8 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
                     await socket.close(code=1001, reason='fixture gateway restart')
                     return
 
-        async with serve(gateway, '127.0.0.1', 0, subprotocols=[cc.WS_PROTOCOL]) as server:
+        assert serve is not None
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
             port = next(iter(server.sockets)).getsockname()[1]
             client = object.__new__(ca.ActivityCompanionClient)
             client.origin = f'http://127.0.0.1:{port}'
@@ -127,7 +223,8 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
             client.auth.ticket.return_value = 'fixture-ticket'
             client.store = mock.Mock()
             client.store.canonical_root_id.return_value = 'bot-chat'
-            client._write_snapshot = snapshots.append
+            client.store.compression_tip.return_value = 'compressed-tip'
+            client._write_snapshot = lambda snapshot: snapshots.append(snapshot)
             with mock.patch.object(cc, 'POLL_SECONDS', .01):
                 await client.run(.8)
         self.assertGreaterEqual(connections, 2)
