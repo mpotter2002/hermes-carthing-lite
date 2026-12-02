@@ -557,27 +557,23 @@ class HermesStore:
         try:
             from hermes_state import SessionDB
             from agent.redact import redact_sensitive_text
+            from persistence_assembly import open_persistence_reader
         except Exception as exc:
             raise CompanionError("configured Hermes source cannot provide SessionDB/redaction") from exc
         self._db_type = SessionDB
+        self._reader = open_persistence_reader
         self._redactor = redact_sensitive_text
 
     def canonical_root_id(self) -> str | None:
         """Logical Bot Chat ID, not its physical compression target."""
-        db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)
-        try:
-            row = db.get_session_by_title(CANONICAL_TITLE)
-            return str(row["id"]) if row else None
-        finally:
-            db.close()
+        with self._reader(self.profile_home) as store:
+            row = store.sessions.get_by_title(CANONICAL_TITLE)
+            return str(row.session_id) if row else None
 
     def compression_tip(self, durable_id: str) -> str | None:
-        db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)
-        try:
-            tip = db.get_compression_tip(durable_id)
+        with self._reader(self.profile_home) as store:
+            tip = store.lineage.tip(durable_id)
             return str(tip) if tip else None
-        finally:
-            db.close()
 
     def canonical_id(self) -> str | None:
         db = self._db_type(db_path=self.profile_home / "state.db", read_only=True)

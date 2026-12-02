@@ -79,19 +79,20 @@ class ActivityProjectionTests(unittest.TestCase):
             self.assertEqual(ca.project_activity(result, ['main'], {'runtime': ('main', 'tip')})['activity'], 'running')
 
     def test_bot_chat_uses_logical_root_not_physical_compression_tip(self):
+        from types import SimpleNamespace
         store = object.__new__(cc.HermesStore)
         store.profile_home = Path('/unused-fixture-home')
-        db = mock.Mock()
-        db.get_session_by_title.return_value = {'id': 'logical-root'}
-        db.get_compression_tip.return_value = 'physical-tip'
-        store._db_type = mock.Mock(return_value=db)
+        reader = mock.MagicMock()
+        metadata = reader.__enter__.return_value
+        metadata.sessions.get_by_title.return_value = SimpleNamespace(session_id='logical-root')
+        metadata.lineage.tip.return_value = 'physical-tip'
+        store._reader = mock.Mock(return_value=reader)
         self.assertEqual(store.canonical_root_id(), 'logical-root')
-        db.get_compression_tip.assert_not_called()
-        store._db_type.assert_called_once_with(db_path=store.profile_home / 'state.db', read_only=True)
-        db.close.assert_called_once()
+        metadata.lineage.tip.assert_not_called()
+        store._reader.assert_called_once_with(store.profile_home)
         self.assertEqual(store.compression_tip('logical-root'), 'physical-tip')
-        db.get_compression_tip.assert_called_once_with('logical-root')
-        self.assertEqual(db.close.call_count, 2)
+        metadata.lineage.tip.assert_called_once_with('logical-root')
+        self.assertEqual(reader.__exit__.call_count, 2)
 
 
 @unittest.skipIf(serve is None, 'Use the existing managed interpreter for WebSocket tests')
