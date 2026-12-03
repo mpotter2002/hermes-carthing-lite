@@ -9,8 +9,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 import companion_activity as ca
 import companion_client as cc
 
-from websockets.asyncio.server import serve
-from websockets.typing import Subprotocol
+try:
+    from websockets.asyncio.server import serve
+except ImportError:
+    serve = None
+
+
+def _subprotocol(value: str):
+    from websockets.typing import Subprotocol
+    return Subprotocol(value)
 
 
 class ActivityProjectionTests(unittest.TestCase):
@@ -103,7 +110,7 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
             await socket.wait_closed()
 
         assert serve is not None
-        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[_subprotocol(cc.WS_PROTOCOL)]) as server:
             port = next(iter(server.sockets)).getsockname()[1]
             client = object.__new__(ca.ActivityCompanionClient)
             client.origin = f'http://127.0.0.1:{port}'
@@ -132,7 +139,7 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
                 ]}}))
 
         assert serve is not None
-        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[_subprotocol(cc.WS_PROTOCOL)]) as server:
             port = next(iter(server.sockets)).getsockname()[1]
             client = object.__new__(ca.ActivityCompanionClient)
             client.origin = f'http://127.0.0.1:{port}'
@@ -172,7 +179,7 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
             await socket.wait_closed()
 
         assert serve is not None
-        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[_subprotocol(cc.WS_PROTOCOL)]) as server:
             port = next(iter(server.sockets)).getsockname()[1]
             client = object.__new__(ca.ActivityCompanionClient)
             client.origin = f'http://127.0.0.1:{port}'
@@ -215,7 +222,7 @@ class ActivityReconnectTests(unittest.IsolatedAsyncioTestCase):
                     return
 
         assert serve is not None
-        async with serve(gateway, '127.0.0.1', 0, subprotocols=[Subprotocol(cc.WS_PROTOCOL)]) as server:
+        async with serve(gateway, '127.0.0.1', 0, subprotocols=[_subprotocol(cc.WS_PROTOCOL)]) as server:
             port = next(iter(server.sockets)).getsockname()[1]
             client = object.__new__(ca.ActivityCompanionClient)
             client.origin = f'http://127.0.0.1:{port}'
